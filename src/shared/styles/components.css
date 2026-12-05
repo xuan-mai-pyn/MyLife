@@ -1,0 +1,44 @@
+.module-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 20px; overflow-x: auto; scrollbar-width: thin; }
+.module-tab { border: 0; border-bottom: 2px solid transparent; border-radius: 10px 10px 0 0; background: transparent; color: var(--muted); padding: 11px 13px; white-space: nowrap; font-weight: 600; transition: color 150ms ease, background 150ms ease, border-color 150ms ease; }
+.module-tab:hover { background: var(--primary-soft); color: var(--primary-ink); }
+.module-tab.active { color: var(--primary-ink); border-bottom-color: var(--primary); background: var(--primary-soft); }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.toolbar-actions > input:not([type="checkbox"]):not([type="radio"]) { min-height: 40px; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--text); padding: 8px 11px; }
+.filter-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-bottom: 16px; }
+.filter-row input, .filter-row select { width: 100%; min-width: 0; height: 42px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--text); padding: 0 11px; outline: none; transition: border-color 150ms ease, box-shadow 150ms ease; }
+.filter-row input:focus, .filter-row select:focus, .toolbar-actions > input:focus { border-color: var(--primary-ink); box-shadow: 0 0 0 3px var(--focus-ring); }
+.filter-row input::placeholder, .toolbar-actions > input::placeholder { color: var(--muted); opacity: 0.8; }
+.card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
+.content-card { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 18px; box-shadow: var(--shadow); transition: border-color 150ms ease, box-shadow 150ms ease; }
+.content-card:hover { border-color: var(--border-hover); }
+.content-card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.content-card-header > div:first-child { min-width: 0; }
+.content-card-header h3 { overflow-wrap: anywhere; }
+.content-card-actions { display: flex; flex: 0 0 auto; gap: 5px; }
+.mini-button { width: 32px; height: 32px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--muted); display: grid; place-items: center; transition: background 140ms ease, border-color 140ms ease, color 140ms ease; }
+.mini-button:hover { background: var(--primary-soft); border-color: var(--primary); color: var(--primary-ink); }
+.mini-button svg { width: 14px; }
+.mini-button.danger { color: var(--danger-ink); }
+.mini-button.danger:hover { background: var(--danger-soft); border-color: var(--danger); }
+.mini-button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-button-text); }
+.progress-track { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.progress-bar { height: 100%; border-radius: 999px; background: var(--primary); transition: width 180ms ease; }
+.chart-card { min-height: 300px; }
+.chart-card canvas { max-height: 260px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.form-grid .full { grid-column: 1 / -1; }
+@media (max-width: 900px) {
+  .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .toolbar { align-items: stretch; flex-direction: column; }
+  .toolbar-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .toolbar-actions > input:not([type="checkbox"]):not([type="radio"]) { width: 100%; grid-column: 1 / -1; }
+  .card-grid, .form-grid { grid-template-columns: 1fr; }
+  .form-grid .full { grid-column: auto; }
+  .filter-row { grid-template-columns: 1fr; }
+  .content-card, .panel { padding: 16px; }
+  .modal-footer { flex-wrap: wrap; }
+}

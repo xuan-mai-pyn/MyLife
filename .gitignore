@@ -1,0 +1,9 @@
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+__pycache__/
+*.py[cod]
+.env
+storage/*.db*
+storage/*.sqlite3*
