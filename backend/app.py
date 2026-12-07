@@ -72,6 +72,20 @@ class MyLifeApplication:
         self.database.initialize()
         self.mailer = mailer or EmailService(self.config)
         self._dummy_password_hash = hash_password("MyLife-invalid-password-dummy")
+        self.network_status = lambda: {
+            "status": "offline",
+            "local_url": None,
+            "lan_ip": None,
+            "port": self.config.server_port,
+            "lan_url": None,
+            "lan_status": "offline",
+            "error": "",
+        }
+        self.network_refresh = None
+
+    def configure_network(self, status_provider, refresh_callback):
+        self.network_status = status_provider
+        self.network_refresh = refresh_callback
 
     def __call__(self, environ, start_response):
         try:
@@ -101,6 +115,8 @@ class MyLifeApplication:
             "/api/profile": {"GET", "PUT"},
             "/api/profile/avatar": {"POST"},
             "/api/data/migrate-legacy": {"POST"},
+            "/api/server/status": {"GET"},
+            "/api/server/refresh": {"POST"},
         }
         if path in method_map and method not in method_map[path]:
             return self.method_not_allowed(start_response, method_map[path])
@@ -134,6 +150,12 @@ class MyLifeApplication:
             return self.verify_email(environ, start_response)
 
         user = self.authenticated_user(environ)
+        if path == "/api/server/status" and method == "GET":
+            return self.respond(start_response, 200, {"data": self.network_status()})
+        if path == "/api/server/refresh" and method == "POST":
+            if not self.network_refresh:
+                raise APIError(503, "Quản lý máy chủ chưa sẵn sàng.", "server_unavailable")
+            return self.respond(start_response, 200, {"data": self.network_refresh()})
         if path == "/api/auth/change-password" and method == "POST":
             return self.change_password(environ, start_response, user)
         if path == "/api/profile" and method == "GET":
@@ -293,7 +315,7 @@ class MyLifeApplication:
                     ),
                 )
         if user:
-            url = f"{self.config.app_base_url}/reset-password?token={quote(token)}"
+            url = f"{self.email_base_url(environ)}/reset-password?token={quote(token)}"
             self.send_mail(user["email"], "Đặt lại mật khẩu MyLife", f"Mở liên kết sau để đặt lại mật khẩu (hết hạn sau 30 phút):\n\n{url}\n")
         return self.respond(
             start_response,
@@ -409,7 +431,7 @@ class MyLifeApplication:
                     ),
                 )
                 pending_email = requested_email
-            url = f"{self.config.app_base_url}/verify-email?token={quote(token)}"
+            url = f"{self.email_base_url(environ)}/verify-email?token={quote(token)}"
             email_sent = self.send_mail(requested_email, "Xác nhận email MyLife", f"Xác nhận email mới bằng liên kết (hết hạn sau 30 phút):\n\n{url}\n")
         else:
             email_sent = True
@@ -601,6 +623,17 @@ class MyLifeApplication:
             logger.warning("Account email delivery failed")
             return False
 
+    def email_base_url(self, environ):
+        scheme = environ.get("wsgi.url_scheme", "http")
+        host = environ.get("HTTP_HOST", "")
+        request_url = f"{scheme}://{host}".rstrip("/")
+        network = self.network_status()
+        if request_url in {network.get("local_url"), network.get("lan_url")}:
+            return request_url
+        if self.config.app_base_url:
+            return self.config.app_base_url
+        return network.get("local_url") or "http://localhost:4173"
+
     def check_csrf(self, environ):
         jar = self.cookie_jar(environ)
         cookie = jar.get(CSRF_COOKIE)
@@ -667,7 +700,7 @@ class MyLifeApplication:
         ]
         if extra_headers:
             headers.extend(extra_headers)
-        phrases = {200: "OK", 201: "Created", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large", 415: "Unsupported Media Type", 429: "Too Many Requests", 500: "Internal Server Error"}
+        phrases = {200: "OK", 201: "Created", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large", 415: "Unsupported Media Type", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable"}
         start_response(f"{status} {phrases.get(status, 'Error')}", headers)
         return [body]
 

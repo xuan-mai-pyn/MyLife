@@ -29,7 +29,7 @@ export class LayoutManager {
         <footer class="app-footer">
           <div class="app-footer-inner">
             <span>© ${new Date().getFullYear()} MyLife. Bảo lưu mọi quyền.</span>
-            <span>Phiên bản 1.0.0</span>
+            <span>Phiên bản 1.1.0</span>
           </div>
         </footer>
       </div>
@@ -82,6 +82,7 @@ export class LayoutManager {
     const nav = document.getElementById("sidebarNav");
     nav.innerHTML = `
       <button class="nav-item" data-route="/"><i data-lucide="layout-dashboard"></i><span>Tổng quan</span></button>
+      <button class="nav-item" data-route="/network"><i data-lucide="wifi"></i><span>Mạng nội bộ</span></button>
       ${this.registry.getEnabled().map((module) => `
         <button class="nav-item" data-route="${module.route}"><i data-lucide="${module.icon}"></i><span>${module.name}</span></button>
       `).join("")}`;
@@ -98,6 +99,7 @@ export class LayoutManager {
     const module = this.registry.getAll().find((item) => item.route === path);
     const pageTitle = {
       "/": "Trang chủ",
+      "/network": "Mạng nội bộ",
       "/settings": "Cài đặt",
       "/profile": "Hồ sơ cá nhân",
     }[path];

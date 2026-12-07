@@ -1,29 +1,36 @@
-import os
-from socketserver import ThreadingMixIn
-from wsgiref.simple_server import WSGIServer, WSGIRequestHandler, make_server
+import logging
 
 from backend.app import create_app
 from backend.config import Config
-
-
-class ThreadedWSGIServer(ThreadingMixIn, WSGIServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-
-class QuietRequestHandler(WSGIRequestHandler):
-    def log_message(self, format_string, *args):
-        return
+from backend.network import LANServerManager
 
 
 def main():
     config = Config.from_env()
-    host = os.environ.get("MYLIFE_HOST", "127.0.0.1")
-    port = int(os.environ.get("PORT", "4173"))
     application = create_app(config)
-    with make_server(host, port, application, server_class=ThreadedWSGIServer, handler_class=QuietRequestHandler) as server:
-        print(f"MyLife is running at http://{host}:{port}")
-        server.serve_forever()
+    manager = LANServerManager(application, config.server_host, config.server_port)
+    try:
+        local_server = manager.start()
+    except OSError as error:
+        logging.getLogger("mylife").error(
+            "Không thể khởi động máy chủ tại cổng %s: %s", config.server_port, error
+        )
+        raise SystemExit(1) from error
+
+    status = manager.status()
+    print(f"MyLife is running at {status['local_url']}")
+    if status["lan_url"]:
+        print(f"MyLife LAN access: {status['lan_url']}")
+    elif status["error"]:
+        print(f"MyLife LAN access is unavailable: {status['error']}")
+    else:
+        print("Không tìm thấy IPv4 riêng; MyLife chỉ truy cập được trên máy chủ.")
+    try:
+        local_server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nĐang dừng MyLife...")
+    finally:
+        manager.stop()
 
 
 if __name__ == "__main__":

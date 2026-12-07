@@ -183,6 +183,47 @@ class AuthenticationTests(unittest.TestCase):
         status, _ = self.client_a.request("GET", "/api/auth/me")
         self.assertEqual(status, 401)
 
+    def test_network_status_and_refresh_require_authentication_and_csrf(self):
+        state = {
+            "status": "online",
+            "local_url": "http://127.0.0.1:4173",
+            "lan_ip": "192.168.1.20",
+            "port": 4173,
+            "lan_url": "http://192.168.1.20:4173",
+            "lan_status": "online",
+            "error": "",
+        }
+        self.app.configure_network(lambda: state, lambda: state)
+        anonymous = WSGIClient(self.app)
+        anonymous.bootstrap()
+        status, _ = anonymous.request("GET", "/api/server/status")
+        self.assertEqual(status, 401)
+        status, _ = anonymous.request("POST", "/api/server/refresh", {})
+        self.assertEqual(status, 401)
+        status, response = self.client_a.request("GET", "/api/server/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(response["data"]["lan_url"], "http://192.168.1.20:4173")
+        status, _ = self.client_a.request("POST", "/api/server/refresh", {}, csrf=False)
+        self.assertEqual(status, 403)
+        status, response = self.client_a.request("POST", "/api/server/refresh", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(response["data"]["lan_ip"], "192.168.1.20")
+
+    def test_email_links_use_only_a_known_server_origin(self):
+        state = {
+            "local_url": "http://127.0.0.1:4173",
+            "lan_url": "http://192.168.1.20:4173",
+        }
+        self.app.configure_network(lambda: state, lambda: state)
+        self.assertEqual(
+            self.app.email_base_url({"wsgi.url_scheme": "http", "HTTP_HOST": "192.168.1.20:4173"}),
+            "http://192.168.1.20:4173",
+        )
+        self.assertEqual(
+            self.app.email_base_url({"wsgi.url_scheme": "http", "HTTP_HOST": "attacker.example"}),
+            "http://127.0.0.1:4173",
+        )
+
     def test_records_are_isolated_by_user(self):
         record = {
             "id": "entry-1",

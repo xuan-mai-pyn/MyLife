@@ -183,6 +183,11 @@ export class MyLifeApp {
       await this.renderSettings(container);
       return;
     }
+    if (path === "/network") {
+      this.moduleManager.deactivate();
+      await this.renderNetworkDashboard(container);
+      return;
+    }
     if (path === "/profile") {
       this.moduleManager.deactivate();
       await this.renderProfile(container);
@@ -405,6 +410,92 @@ export class MyLifeApp {
       }
     });
     container.querySelector("#clearButton").addEventListener("click", () => this.confirmClear(container));
+  }
+
+  async renderNetworkDashboard(container) {
+    const renderStatus = (state) => {
+      const online = state.status === "online";
+      const lanOnline = state.lan_status === "online" && Boolean(state.lan_url);
+      const accessUrl = state.lan_url || "";
+      container.innerHTML = `
+        <section class="page-header"><div><p class="eyebrow">Kết nối</p><h1>Máy chủ mạng nội bộ</h1><p class="muted">Truy cập MyLife trên các thiết bị cùng Wi-Fi.</p></div></section>
+        <div class="network-grid">
+          <section class="panel network-status-panel">
+            <h2>Trạng thái máy chủ</h2>
+            <p class="network-status ${online ? "online" : "offline"}"><span></span>${online ? "ONLINE" : "OFFLINE"}</p>
+            <dl class="network-details">
+              <div><dt>Trạng thái LAN</dt><dd>${lanOnline ? "ONLINE" : "OFFLINE"}</dd></div>
+              <div><dt>Địa chỉ LAN</dt><dd>${this.escapeHtml(state.lan_ip || "Chưa tìm thấy")}</dd></div>
+              <div><dt>Cổng</dt><dd>${this.escapeHtml(state.port ?? "—")}</dd></div>
+              <div><dt>Truy cập trên máy chủ</dt><dd>${this.escapeHtml(state.local_url || "Không khả dụng")}</dd></div>
+            </dl>
+            ${state.error ? `<p class="auth-message error" role="status">${this.escapeHtml(state.error)}</p>` : ""}
+            <div class="network-actions">
+              <button class="button primary" id="copyNetworkUrl" ${lanOnline ? "" : "disabled"}><i data-lucide="copy"></i> Sao chép URL</button>
+              <button class="button" id="refreshNetworkQr"><i data-lucide="refresh-cw"></i> Làm mới QR</button>
+            </div>
+            <label class="field network-url-field"><span>Địa chỉ để nhập thủ công</span><input id="networkAccessUrl" readonly value="${this.escapeHtml(accessUrl)}" placeholder="Chưa có địa chỉ LAN"></label>
+          </section>
+          <section class="panel network-qr-panel">
+            <h2>Quét bằng điện thoại</h2>
+            <div class="network-qr" id="networkQr" aria-live="polite"></div>
+            <p class="muted">Quét QR khi thiết bị đang kết nối cùng mạng Wi-Fi với máy chủ.</p>
+          </section>
+        </div>
+        <section class="panel network-info-panel">
+          <h2>Thiết bị truy cập</h2>
+          <p>MyLife hiện không theo dõi danh sách thiết bị đang kết nối; không có số lượng thiết bị giả lập.</p>
+          <h2>Giới hạn bảo mật</h2>
+          <p>Kết nối LAN hiện dùng HTTP, không mã hóa mật khẩu hoặc session trên đường truyền. Chỉ sử dụng trên mạng riêng đáng tin cậy, không dùng Wi-Fi công cộng. Không mở port trên router hoặc bật port forwarding.</p>
+          <p class="muted">Start/Stop máy chủ được thực hiện trong terminal trên máy chủ; trang này không thể dừng chính máy chủ đang phục vụ nó.</p>
+        </section>`;
+
+      const qrContainer = container.querySelector("#networkQr");
+      if (lanOnline && typeof window.qrcode === "function") {
+        const qr = window.qrcode(0, "M");
+        qr.addData(accessUrl);
+        qr.make();
+        qrContainer.innerHTML = qr.createSvgTag(5, 2, "Mã QR truy cập MyLife qua mạng LAN");
+        qrContainer.querySelector("svg")?.setAttribute("role", "img");
+      } else {
+        qrContainer.textContent = lanOnline
+          ? "Không thể tải bộ tạo QR cục bộ. Hãy dùng địa chỉ ở trên."
+          : "QR sẽ xuất hiện khi máy chủ tìm thấy địa chỉ IPv4 nội bộ.";
+      }
+
+      if (window.lucide) window.lucide.createIcons();
+      container.querySelector("#refreshNetworkQr").addEventListener("click", async () => {
+        const button = container.querySelector("#refreshNetworkQr");
+        button.disabled = true;
+        try {
+          renderStatus(await this.api.post("/api/server/refresh", {}));
+        } catch (error) {
+          this.notifications.error(error.message || "Không thể làm mới địa chỉ mạng.");
+        }
+      });
+      container.querySelector("#copyNetworkUrl").addEventListener("click", async () => {
+        if (!accessUrl) return;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(accessUrl);
+          } else {
+            const field = container.querySelector("#networkAccessUrl");
+            field.focus();
+            field.select();
+            if (!document.execCommand("copy")) throw new Error("Trình duyệt không hỗ trợ sao chép.");
+          }
+          this.notifications.success("Đã sao chép địa chỉ MyLife.");
+        } catch (error) {
+          this.notifications.error(error.message || "Không thể sao chép địa chỉ.");
+        }
+      });
+    };
+
+    try {
+      renderStatus(await this.api.get("/api/server/status"));
+    } catch (error) {
+      container.innerHTML = `<section class="page-header"><div><p class="eyebrow">Kết nối</p><h1>Máy chủ mạng nội bộ</h1><p class="auth-message error" role="alert">${this.escapeHtml(error.message || "Không thể tải trạng thái máy chủ.")}</p></div></section>`;
+    }
   }
 
   confirmClear(container) {
