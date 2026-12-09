@@ -61,6 +61,53 @@ export class ApiClient {
     return result.data;
   }
 
+  async download(path) {
+    const response = await fetch(path, {
+      credentials: "same-origin",
+      cache: "no-store"
+    });
+    if (!response.ok) {
+      let result = {};
+      try {
+        result = await response.json();
+      } catch {
+        throw new ApiError("Máy chủ trả về phản hồi không hợp lệ.", response.status, "invalid_response");
+      }
+      const error = result.error || {};
+      if (response.status === 401) this.onUnauthorized?.();
+      throw new ApiError(error.message || "Không thể tải tệp.", response.status, error.code || "request_failed");
+    }
+    const contentDisposition = response.headers.get("Content-Disposition") || "";
+    const filename = contentDisposition.match(/filename="([^"]+)"/i)?.[1] || "mylife-backup.sqlite3";
+    return { blob: await response.blob(), filename };
+  }
+
+  async upload(path, file) {
+    if (!this.csrfToken) await this.refreshCsrf();
+    const response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-CSRF-Token": this.csrfToken
+      },
+      body: file
+    });
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new ApiError("Máy chủ trả về phản hồi không hợp lệ.", response.status, "invalid_response");
+    }
+    if (!response.ok) {
+      const error = result.error || {};
+      if (response.status === 401) this.onUnauthorized?.();
+      throw new ApiError(error.message || "Không thể tải lên tệp.", response.status, error.code || "request_failed");
+    }
+    return result.data;
+  }
+
   get(path, options) { return this.request(path, options); }
   post(path, body, options = {}) { return this.request(path, { ...options, method: "POST", body }); }
   put(path, body) { return this.request(path, { method: "PUT", body }); }

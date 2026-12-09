@@ -380,7 +380,16 @@ export class MyLifeApp {
       <div class="settings-grid">
         <section class="panel"><h2>Giao diện</h2><label class="field"><span>Chế độ hiển thị</span><select id="themeSelect"><option value="light">Sáng</option><option value="dark">Tối</option><option value="system">Theo hệ thống</option></select></label><p style="margin-top:16px"><button class="button" id="profileLink"><i data-lucide="user-round"></i> Hồ sơ & bảo mật</button></p></section>
         <section class="panel"><h2>Quản lý module</h2><div id="moduleSettings"></div></section>
-        <section class="panel"><h2>Sao lưu và khôi phục</h2><div class="button-row"><button class="button primary" id="backupButton"><i data-lucide="download"></i> Tạo bản sao lưu</button><button class="button" id="restoreButton"><i data-lucide="upload"></i> Khôi phục</button><input type="file" id="restoreFile" accept=".json" hidden></div></section>
+        <section class="panel">
+          <h2>Sao lưu và khôi phục</h2>
+          <p class="muted">Tạo tệp SQLite riêng cho tài khoản này. Khi khôi phục, chỉ dữ liệu Finance, Student và Productivity của tài khoản hiện tại được thay thế.</p>
+          <div class="button-row">
+            <button class="button primary" id="backupButton"><i data-lucide="download"></i> Tạo bản sao lưu</button>
+            <button class="button" id="restoreButton"><i data-lucide="upload"></i> Khôi phục bản sao lưu</button>
+            <input type="file" id="restoreFile" accept=".sqlite3,.db,.json,application/vnd.sqlite3,application/json" hidden>
+          </div>
+          <p class="backup-status muted" id="backupStatus" role="status" aria-live="polite"></p>
+        </section>
         <section class="panel danger-panel"><h2>Dữ liệu</h2><p>Xóa toàn bộ dữ liệu ứng dụng. Thao tác này không thể hoàn tác.</p><button class="button danger" id="clearButton"><i data-lucide="trash-2"></i> Xóa toàn bộ dữ liệu</button></section>
       </div>`;
     const themeSelect = container.querySelector("#themeSelect");
@@ -401,12 +410,44 @@ export class MyLifeApp {
         this.notifications.success(toggle.checked ? "Đã bật module" : "Đã tắt module");
       });
     });
-    container.querySelector("#backupButton").addEventListener("click", () => this.settings.exportAll());
+    const backupButton = container.querySelector("#backupButton");
+    const restoreButton = container.querySelector("#restoreButton");
+    const backupStatus = container.querySelector("#backupStatus");
+    const setBackupBusy = (busy) => {
+      backupButton.disabled = busy;
+      restoreButton.disabled = busy;
+    };
+    backupButton.addEventListener("click", async () => {
+      setBackupBusy(true);
+      backupStatus.textContent = "Đang tạo bản sao lưu...";
+      try {
+        const created = await this.settings.exportAll();
+        backupStatus.textContent = created ? "Đã tạo và tải bản sao lưu xuống thiết bị." : "Không thể tạo bản sao lưu. Vui lòng thử lại.";
+        backupStatus.classList.toggle("success", created);
+        backupStatus.classList.toggle("error", !created);
+      } finally {
+        setBackupBusy(false);
+      }
+    });
     const restoreFile = container.querySelector("#restoreFile");
-    container.querySelector("#restoreButton").addEventListener("click", () => restoreFile.click());
+    restoreButton.addEventListener("click", () => restoreFile.click());
     restoreFile.addEventListener("change", async () => {
-      if (restoreFile.files[0]) {
-        if (await this.settings.importAll(restoreFile.files[0])) location.reload();
+      const file = restoreFile.files[0];
+      if (!file) return;
+      if (!window.confirm("Thao tác sẽ nhập dữ liệu từ tệp sao lưu vào tài khoản hiện tại. Với tệp SQLite, dữ liệu Finance, Student và Productivity hiện tại sẽ được thay thế. Không thể hoàn tác. Tiếp tục?")) {
+        restoreFile.value = "";
+        return;
+      }
+      setBackupBusy(true);
+      backupStatus.textContent = "Đang kiểm tra và khôi phục bản sao lưu...";
+      try {
+        const restored = await this.settings.importAll(file);
+        backupStatus.textContent = restored ? "Khôi phục dữ liệu thành công." : "Không thể khôi phục. Dữ liệu hiện tại vẫn được giữ nguyên.";
+        backupStatus.classList.toggle("success", restored);
+        backupStatus.classList.toggle("error", !restored);
+      } finally {
+        setBackupBusy(false);
+        restoreFile.value = "";
       }
     });
     container.querySelector("#clearButton").addEventListener("click", () => this.confirmClear(container));

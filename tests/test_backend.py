@@ -30,15 +30,16 @@ class WSGIClient:
         self.csrf = ""
         self.remote_addr = "127.0.0.1"
 
-    def request(self, method, path, body=None, csrf=True):
-        raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+    def request(self, method, path, body=None, csrf=True, raw_body=None, content_type="application/json"):
+        if raw_body is None:
+            raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
         environ = {}
         setup_testing_defaults(environ)
         environ.update({
             "REQUEST_METHOD": method,
             "PATH_INFO": path.split("?", 1)[0],
             "QUERY_STRING": path.partition("?")[2],
-            "CONTENT_TYPE": "application/json",
+            "CONTENT_TYPE": content_type,
             "CONTENT_LENGTH": str(len(raw_body)),
             "wsgi.input": __import__("io").BytesIO(raw_body),
             "HTTP_HOST": "testserver",
@@ -55,6 +56,7 @@ class WSGIClient:
             result["headers"] = headers
 
         response_body = b"".join(self.app(environ, start_response))
+        self.last_headers = result["headers"]
         for header, value in result["headers"]:
             if header.lower() == "set-cookie":
                 from http.cookies import SimpleCookie
@@ -68,8 +70,11 @@ class WSGIClient:
         if response_body:
             try:
                 payload = json.loads(response_body)
-            except json.JSONDecodeError:
-                payload = {"body": response_body.decode("utf-8")}
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                try:
+                    payload = {"body": response_body.decode("utf-8")}
+                except UnicodeDecodeError:
+                    payload = {"body": response_body}
         else:
             payload = {}
         if path == "/api/auth/csrf" and result["status"] == 200:
@@ -366,6 +371,274 @@ class AuthenticationTests(unittest.TestCase):
             "password": "NewStrongPass456!"
         })
         self.assertEqual(status, 400)
+
+    def test_backup_download_is_a_user_scoped_sqlite_file(self):
+        record_a = {
+            "id": "backup-a",
+            "type": "transaction",
+            "title": "Account A",
+            "amount": 10,
+            "txType": "expense",
+            "category": "Food",
+            "date": "2026-01-02",
+            "note": "",
+        }
+        record_b = {**record_a, "id": "backup-b", "title": "Account B"}
+        self.assertEqual(self.client_a.request("PUT", "/api/data/finance/backup-a", record_a)[0], 200)
+        self.assertEqual(self.client_b.request("PUT", "/api/data/finance/backup-b", record_b)[0], 200)
+
+        status, response = self.client_a.request("GET", "/api/backup")
+        self.assertEqual(status, 200)
+        self.assertTrue(response["body"].startswith(b"SQLite format 3\x00"))
+        headers = dict(self.client_a.last_headers)
+        self.assertEqual(headers["Content-Type"], "application/vnd.sqlite3")
+        self.assertRegex(headers["Content-Disposition"], r'mylife-backup-\d{8}T\d{6}Z\.sqlite3')
+
+        backup_path = Path(self.temp_dir.name) / "downloaded.sqlite3"
+        backup_path.write_bytes(response["body"])
+        connection = sqlite3.connect(backup_path)
+        connection.row_factory = sqlite3.Row
+        try:
+            owners = connection.execute("SELECT id FROM users").fetchall()
+            records = connection.execute("SELECT item_id, payload FROM user_data").fetchall()
+            metadata = connection.execute("SELECT * FROM mylife_backup_metadata").fetchone()
+        finally:
+            connection.close()
+        self.assertEqual([row["id"] for row in owners], [self.user_a["id"]])
+        self.assertEqual([row["item_id"] for row in records], ["backup-a"])
+        self.assertEqual(metadata["owner_user_id"], self.user_a["id"])
+        self.assertEqual(metadata["schema_version"], 1)
+
+    def test_backup_succeeds_while_a_write_transaction_is_open(self):
+        connection = sqlite3.connect(self.app.database.path, timeout=1)
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """INSERT INTO user_data(user_id, module, item_id, payload, updated_at)
+                   VALUES (?, 'productivity', 'uncommitted', '{}', '2026-01-01T00:00:00Z')""",
+                (self.user_a["id"],),
+            )
+            status, response = self.client_a.request("GET", "/api/backup")
+            self.assertEqual(status, 200)
+            backup_path = Path(self.temp_dir.name) / "during-write.sqlite3"
+            backup_path.write_bytes(response["body"])
+            snapshot = sqlite3.connect(backup_path)
+            try:
+                self.assertEqual(
+                    snapshot.execute("SELECT count(*) FROM user_data WHERE item_id = 'uncommitted'").fetchone()[0],
+                    0,
+                )
+            finally:
+                snapshot.close()
+        finally:
+            connection.rollback()
+            connection.close()
+
+    def test_restore_replaces_only_current_user_module_data(self):
+        records = {
+            "finance": {
+                "id": "restore-finance",
+                "type": "transaction",
+                "title": "Original finance",
+                "amount": 100,
+                "txType": "expense",
+                "category": "Food",
+                "date": "2026-02-01",
+                "note": "",
+            },
+            "student": {
+                "id": "restore-student",
+                "type": "subject",
+                "name": "Original subject",
+                "credits": 3,
+                "teacher": "",
+                "description": "",
+            },
+            "productivity": {
+                "id": "restore-productivity",
+                "type": "task",
+                "title": "Original task",
+                "description": "",
+                "priority": "medium",
+                "status": "pending",
+            },
+        }
+        for module, record in records.items():
+            self.assertEqual(
+                self.client_a.request("PUT", f"/api/data/{module}/{record['id']}", record)[0],
+                200,
+            )
+        self.client_b.request("PUT", "/api/data/student/bob-subject", {
+            "id": "bob-subject",
+            "type": "subject",
+            "name": "Bob's subject",
+            "credits": 2,
+            "teacher": "",
+            "description": "",
+        })
+        backup = self.client_a.request("GET", "/api/backup")[1]["body"]
+
+        changed = {
+            "finance": {**records["finance"], "title": "Changed finance"},
+            "student": {**records["student"], "name": "Changed subject"},
+            "productivity": {**records["productivity"], "title": "Changed task"},
+        }
+        for module, record in changed.items():
+            self.assertEqual(
+                self.client_a.request("PUT", f"/api/data/{module}/{record['id']}", record)[0],
+                200,
+            )
+        self.client_a.request("PUT", "/api/data/finance/extra", {
+            "id": "extra",
+            "type": "transaction",
+            "title": "Remove on restore",
+            "amount": 1,
+            "txType": "expense",
+            "category": "Food",
+            "date": "2026-02-02",
+            "note": "",
+        })
+        status, response = self.client_a.request(
+            "POST",
+            "/api/backup/restore",
+            raw_body=backup,
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(response["data"]["restored"], 3)
+        for module, record in records.items():
+            status, response = self.client_a.request("GET", f"/api/data/{module}")
+            self.assertEqual(status, 200)
+            self.assertEqual(response["data"], [record])
+
+        status, response = self.client_b.request("GET", "/api/data/student")
+        self.assertEqual(status, 200)
+        self.assertEqual(response["data"][0]["id"], "bob-subject")
+        new_record = {
+            "id": "after-restore",
+            "type": "task",
+            "title": "Database still writable",
+            "description": "",
+            "priority": "low",
+            "status": "pending",
+        }
+        self.assertEqual(
+            self.client_a.request("PUT", "/api/data/productivity/after-restore", new_record)[0],
+            200,
+        )
+        restored_data = self.client_a.request("GET", "/api/data/productivity")[1]["data"]
+        self.assertIn(new_record, restored_data)
+
+    def test_invalid_or_other_users_backup_does_not_change_data(self):
+        original = {
+            "id": "protected-record",
+            "type": "transaction",
+            "title": "Must remain",
+            "amount": 20,
+            "txType": "expense",
+            "category": "Food",
+            "date": "2026-03-01",
+            "note": "",
+        }
+        self.client_a.request("PUT", "/api/data/finance/protected-record", original)
+        status, _ = self.client_a.request(
+            "POST",
+            "/api/backup/restore",
+            raw_body=b"not a sqlite database",
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(status, 400)
+
+        other_user_backup = self.client_b.request("GET", "/api/backup")[1]["body"]
+        status, _ = self.client_a.request(
+            "POST",
+            "/api/backup/restore",
+            raw_body=other_user_backup,
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(self.client_a.request("GET", "/api/data/finance")[1]["data"], [original])
+
+    def test_restore_database_error_rolls_back_existing_data(self):
+        backup_records = [
+            {
+                "id": "restore-fail-first",
+                "type": "transaction",
+                "title": "First backup record",
+                "amount": 1,
+                "txType": "expense",
+                "category": "Food",
+                "date": "2026-03-02",
+                "note": "",
+            },
+            {
+                "id": "restore-fail-second",
+                "type": "transaction",
+                "title": "Second backup record",
+                "amount": 2,
+                "txType": "expense",
+                "category": "Food",
+                "date": "2026-03-03",
+                "note": "",
+            },
+        ]
+        for record in backup_records:
+            self.client_a.request("PUT", f"/api/data/finance/{record['id']}", record)
+        backup = self.client_a.request("GET", "/api/backup")[1]["body"]
+        original = {
+            "id": "keep-after-failure",
+            "type": "transaction",
+            "title": "Keep after failure",
+            "amount": 50,
+            "txType": "expense",
+            "category": "Food",
+            "date": "2026-03-04",
+            "note": "",
+        }
+        self.client_a.request("PUT", "/api/data/finance/keep-after-failure", original)
+        existing_data = self.client_a.request("GET", "/api/data/finance")[1]["data"]
+
+        connection = sqlite3.connect(self.app.database.path)
+        try:
+            connection.execute(
+                """CREATE TRIGGER fail_restore_insert BEFORE INSERT ON user_data
+                   WHEN NEW.item_id = 'restore-fail-second'
+                   BEGIN SELECT RAISE(ABORT, 'simulated restore failure'); END"""
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        try:
+            status, _ = self.client_a.request(
+                "POST",
+                "/api/backup/restore",
+                raw_body=backup,
+                content_type="application/octet-stream",
+            )
+            self.assertEqual(status, 500)
+        finally:
+            connection = sqlite3.connect(self.app.database.path)
+            try:
+                connection.execute("DROP TRIGGER fail_restore_insert")
+                connection.commit()
+            finally:
+                connection.close()
+        self.assertEqual(self.client_a.request("GET", "/api/data/finance")[1]["data"], existing_data)
+
+    def test_backup_and_restore_apis_require_authentication(self):
+        anonymous = WSGIClient(self.app)
+        anonymous.bootstrap()
+        self.assertEqual(anonymous.request("GET", "/api/backup")[0], 401)
+        self.assertEqual(
+            anonymous.request(
+                "POST",
+                "/api/backup/restore",
+                raw_body=b"not a database",
+                content_type="application/octet-stream",
+            )[0],
+            401,
+        )
 
 
 if __name__ == "__main__":

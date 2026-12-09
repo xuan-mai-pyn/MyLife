@@ -118,6 +118,9 @@ h3 { font-size: 15px; line-height: 1.4; }
 .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 20px; box-shadow: var(--shadow); }
 .panel h2 { margin-bottom: 18px; }
+.backup-status { min-height: 1.5em; margin: 12px 0 0; overflow-wrap: anywhere; }
+.backup-status.success { color: var(--success-ink); }
+.backup-status.error { color: var(--danger-ink); }
 .danger-panel { border-color: var(--danger); }
 .danger-panel p { color: var(--muted); }
 .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 0; border-top: 1px solid var(--border); }

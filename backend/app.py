@@ -4,6 +4,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import tempfile
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from http import cookies
@@ -29,6 +30,7 @@ MODULES = {"finance", "student", "productivity"}
 SESSION_COOKIE = "mylife_session"
 CSRF_COOKIE = "mylife_csrf"
 MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_BACKUP_BYTES = 64 * 1024 * 1024
 MAX_RECORDS_PER_MODULE = 5000
 
 
@@ -114,6 +116,8 @@ class MyLifeApplication:
             "/api/auth/change-password": {"POST"},
             "/api/profile": {"GET", "PUT"},
             "/api/profile/avatar": {"POST"},
+            "/api/backup": {"GET"},
+            "/api/backup/restore": {"POST"},
             "/api/data/migrate-legacy": {"POST"},
             "/api/server/status": {"GET"},
             "/api/server/refresh": {"POST"},
@@ -150,6 +154,10 @@ class MyLifeApplication:
             return self.verify_email(environ, start_response)
 
         user = self.authenticated_user(environ)
+        if path == "/api/backup" and method == "GET":
+            return self.download_backup(start_response, user)
+        if path == "/api/backup/restore" and method == "POST":
+            return self.restore_backup(environ, start_response, user)
         if path == "/api/server/status" and method == "GET":
             return self.respond(start_response, 200, {"data": self.network_status()})
         if path == "/api/server/refresh" and method == "POST":
@@ -524,6 +532,78 @@ class MyLifeApplication:
             connection.execute("DELETE FROM user_data WHERE user_id = ? AND module = ?", (user["id"], module))
         return self.respond(start_response, 200, {"data": {"cleared": True}})
 
+    def download_backup(self, start_response, user):
+        try:
+            content = self.database.create_user_backup(user["id"])
+        except ValueError as error:
+            raise APIError(404, "Không thể tạo bản sao lưu cho tài khoản này.", "backup_unavailable") from error
+        filename = f"mylife-backup-{utc_now().strftime('%Y%m%dT%H%M%SZ')}.sqlite3"
+        headers = [
+            ("Content-Type", "application/vnd.sqlite3"),
+            ("Content-Length", str(len(content))),
+            ("Content-Disposition", f'attachment; filename="{filename}"'),
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "same-origin"),
+        ]
+        start_response("200 OK", headers)
+        return [content]
+
+    def restore_backup(self, environ, start_response, user):
+        content = self.backup_body(environ)
+        try:
+            with tempfile.TemporaryDirectory(prefix="mylife-restore-") as temporary_directory:
+                backup_path = Path(temporary_directory) / "uploaded.sqlite3"
+                backup_path.write_bytes(content)
+                rows = self.database.read_user_backup(backup_path, user["id"])
+                records = []
+                counts = {module: 0 for module in MODULES}
+                for row in rows:
+                    module = row["module"]
+                    if module not in MODULES:
+                        raise ValueError("Tệp sao lưu chứa module không hợp lệ.")
+                    counts[module] += 1
+                    if counts[module] > MAX_RECORDS_PER_MODULE:
+                        raise ValueError("Tệp sao lưu chứa quá nhiều bản ghi.")
+                    record = json.loads(row["payload"])
+                    validate_module_record(module, record, row["item_id"])
+                    records.append((module, row["item_id"], row["payload"], row["updated_at"]))
+        except OSError as error:
+            logger.exception("Could not stage uploaded backup")
+            raise APIError(500, "Không thể xử lý tệp sao lưu.", "backup_processing_failed") from error
+        except (sqlite3.Error, UnicodeDecodeError, json.JSONDecodeError, TypeError) as error:
+            raise APIError(400, "Tệp sao lưu không hợp lệ hoặc không tương thích.", "invalid_backup") from error
+        except ValueError as error:
+            raise APIError(400, str(error) or "Tệp sao lưu không hợp lệ.", "invalid_backup") from error
+
+        with self.database.transaction() as connection:
+            if not connection.execute("SELECT 1 FROM users WHERE id = ?", (user["id"],)).fetchone():
+                raise APIError(401, "Phiên đăng nhập không còn hợp lệ.", "unauthorized")
+            connection.execute("DELETE FROM user_data WHERE user_id = ?", (user["id"],))
+            connection.executemany(
+                """INSERT INTO user_data(user_id, module, item_id, payload, updated_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                [(user["id"], module, item_id, payload, updated_at) for module, item_id, payload, updated_at in records],
+            )
+        return self.respond(start_response, 200, {"data": {"restored": len(records)}})
+
+    def backup_body(self, environ):
+        try:
+            length = int(environ.get("CONTENT_LENGTH") or "0")
+        except ValueError as error:
+            raise APIError(400, "Độ dài tệp không hợp lệ.", "invalid_backup") from error
+        if length <= 0:
+            raise APIError(400, "Tệp sao lưu đang trống.", "invalid_backup")
+        if length > MAX_BACKUP_BYTES:
+            raise APIError(413, "Kích thước tệp sao lưu vượt quá 64 MiB.", "backup_too_large")
+        if environ.get("CONTENT_TYPE", "").split(";", 1)[0].strip().lower() != "application/octet-stream":
+            raise APIError(415, "Tệp sao lưu phải được gửi dưới dạng dữ liệu nhị phân.", "unsupported_media_type")
+        content = environ["wsgi.input"].read(length)
+        if len(content) != length or not content.startswith(b"SQLite format 3\x00"):
+            raise APIError(400, "Tệp tải lên không phải bản sao lưu SQLite hợp lệ.", "invalid_backup")
+        return content
+
     def migrate_legacy(self, environ, start_response, user):
         data = self.json_body(environ)
         migration_id = data.get("migration_id")
@@ -578,17 +658,21 @@ class MyLifeApplication:
         if not cookie:
             raise APIError(401, "Vui lòng đăng nhập để tiếp tục.", "authentication_required")
         now = iso_time(utc_now())
-        with self.database.transaction() as connection:
+        connection = self.database.connect()
+        try:
             row = connection.execute(
                 """SELECT users.* FROM sessions
                    JOIN users ON users.id = sessions.user_id
                    WHERE sessions.session_token_hash = ? AND sessions.expires_at > ?""",
                 (token_hash(cookie.value), now),
             ).fetchone()
-            if not row:
+        finally:
+            connection.close()
+        if not row:
+            with self.database.transaction() as connection:
                 connection.execute("DELETE FROM sessions WHERE session_token_hash = ?", (token_hash(cookie.value),))
-                raise APIError(401, "Vui lòng đăng nhập để tiếp tục.", "authentication_required")
-            return row
+            raise APIError(401, "Vui lòng đăng nhập để tiếp tục.", "authentication_required")
+        return row
 
     def create_session(self, connection, user_id):
         token = random_token()
