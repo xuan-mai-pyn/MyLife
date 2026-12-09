@@ -29,7 +29,7 @@ export class LayoutManager {
         <footer class="app-footer">
           <div class="app-footer-inner">
             <span>© ${new Date().getFullYear()} MyLife. Bảo lưu mọi quyền.</span>
-            <span>Phiên bản 1.1.0</span>
+            <span>Phiên bản 1.2.0</span>
           </div>
         </footer>
       </div>

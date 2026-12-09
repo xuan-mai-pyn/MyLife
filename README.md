@@ -1,4 +1,4 @@
-# MyLife v1.1.0
+# MyLife v1.2.0
 
 ## Overview
 
@@ -24,7 +24,17 @@ module data on the computer running the server.
   timer includes focus and break intervals.
 - **Profile and settings:** Edit profile information and avatar, change a
   password, choose a light, dark, or system theme, enable or disable modules,
-  export or restore a JSON backup, and clear module data.
+  manage backups, and clear module data.
+- **Account-scoped SQLite backup:** Create and download a timestamped database
+  backup for the signed-in account from Settings. Restore validates SQLite
+  integrity, schema compatibility, and account ownership before replacing that
+  account's Finance, Student, and Productivity data in a transaction. If a
+  restore fails, the transaction rolls back without replacing the existing
+  module data. Older JSON module backups remain importable as a merge by record
+  ID.
+- **Account data isolation:** Module data belongs to the authenticated account.
+  Backup files are scoped to one account, and restoring one does not overwrite
+  another account's data.
 - **Local Network Mode:** `server.py` serves the application and API on
   `127.0.0.1` and, when an IPv4 private address is available, on one detected
   private network address. The network dashboard shows the listener status,
@@ -45,7 +55,8 @@ No placeholder or externally hosted screenshots are used here.
   Fetch API.
 - **Backend:** Python standard library, including `wsgiref`, `socketserver`,
   and `sqlite3`; no web framework is used.
-- **Database:** SQLite.
+- **Database:** SQLite through Python's standard-library `sqlite3` module.
+  Backups use SQLite's online backup API; restores use database transactions.
 - **Browser libraries:** Chart.js 4.4.7 and Lucide 0.468.0 are loaded from
   CDNs. Inter is loaded from Google Fonts.
 - **QR code:** Vendored `qrcode-generator` 1.4.4, executed in the browser.
@@ -62,14 +73,14 @@ is served from the repository.
 ```text
 MyLife/
 ├── backend/
-│   ├── app.py                 # WSGI application, REST API, authentication, and data handling
+│   ├── app.py                 # WSGI application, REST API, authentication, data, and backup handling
 │   ├── config.py              # Environment and .env configuration
-│   ├── database.py            # SQLite connection, schema initialization, and transactions
+│   ├── database.py            # SQLite schema, transactions, account-scoped backup, and validation
 │   ├── email_service.py       # Optional SMTP delivery
 │   ├── network.py             # Private IPv4 detection and local/LAN listeners
 │   └── security.py            # Password and token hashing, and input validation
 ├── src/
-│   ├── core/                  # App initialization, routing, authentication views, layout, and settings
+│   ├── core/                  # App initialization, routing, authentication views, layout, and settings UI
 │   ├── modules/
 │   │   ├── finance/index.js
 │   │   ├── student/index.js
@@ -147,6 +158,27 @@ register an account. MyLife does not provide a default account.
 Use **Ctrl+C** in the terminal to stop the server. `server.js` is a legacy
 static-file server and does not provide authentication, API endpoints, or
 SQLite-backed storage; use `server.py` for the complete application.
+
+### Back up and restore account data
+
+1. Sign in, open **Settings (Cài đặt)**, and find
+   **Backup & Restore (Sao lưu và khôi phục)**.
+2. Select **Create Backup (Tạo bản sao lưu)** to download a timestamped
+   `.sqlite3` file.
+   The backup is scoped to the signed-in account; treat it as sensitive and
+   keep it in a secure location.
+3. To restore, select **Restore Backup (Khôi phục bản sao lưu)** and choose a
+   compatible SQLite backup created for the same account. Confirm the
+   operation when prompted.
+
+Restore checks the file's SQLite integrity, schema version, and account
+ownership before changing data. A successful SQLite restore replaces only the
+current account's Finance, Student, and Productivity records. The account
+profile and login information, including its password and sessions, are
+preserved; other accounts are not affected. A failed restore leaves the
+existing module data unchanged.
+Legacy JSON module backups can also be selected; these are imported by merging
+records by ID rather than replacing the module data.
 
 ### Connect a phone or another computer
 
@@ -280,9 +312,11 @@ is not deleted. The theme, enabled-module preferences, recent modules, and
 Pomodoro timer state use browser storage and are not shared automatically
 between devices.
 
-Settings can export module records to JSON and restore them by merging records
-by ID. The separate **Clear all data** action deletes the current account's
-module records and cannot be undone.
+Settings can create and download an account-scoped SQLite backup and restore
+its Finance, Student, and Productivity records. Earlier JSON module backups
+remain supported as an import that merges records by ID. The separate
+**Clear all data** action deletes the current account's module records and
+cannot be undone.
 
 ## Limitations
 
@@ -321,6 +355,7 @@ Run the backend and network tests from the repository root:
 py -m unittest discover -s tests -v
 ```
 
+The suite includes backend, network, and account-scoped backup/restore tests.
 On macOS or Linux, use `python3 -m unittest discover -s tests -v`.
 
 ## License
